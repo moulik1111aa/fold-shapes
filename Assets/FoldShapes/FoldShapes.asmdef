@@ -1,0 +1,22 @@
+{
+    "name": "FoldShapes",
+    "rootNamespace": "FoldShapes",
+    "references": [
+        "Unity.InputSystem"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "1.0.0",
+            "define": "FOLD_INPUTSYS"
+        }
+    ],
+    "noEngineReferences": false
+}

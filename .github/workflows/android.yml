@@ -1,0 +1,61 @@
+# Builds the Android APK with GameCI and attaches it to a GitHub Release.
+# Run it from the Actions tab (Run workflow), or push a tag like v1.0.
+# Secrets (Settings > Secrets and variables > Actions): UNITY_LICENSE, UNITY_EMAIL, UNITY_PASSWORD.
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space (the Unity Android image is large)
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          swap-storage: false
+
+      - uses: actions/checkout@v4
+
+      - name: Cache the Unity Library folder
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: Library-Android-
+
+      - name: Build APK
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: 6000.7.0f1
+          targetPlatform: Android
+          buildName: FoldShapes
+          androidExportType: androidPackage
+          buildMethod: FoldShapes.EditorTools.FoldShapesBuild.BuildAndroid
+
+      - name: List the build output
+        run: find build -maxdepth 3 -type f | head -50
+
+      - name: Publish the APK as a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
+          name: Fold Shapes ${{ github.ref_type == 'tag' && github.ref_name || format('build {0}', github.run_number) }}
+          body: Debug-signed Android build of Fold Shapes. Download the APK below and open it on your phone.
+          files: build/Android/*.apk
+          fail_on_unmatched_files: true
