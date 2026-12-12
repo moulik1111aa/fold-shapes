@@ -43,6 +43,8 @@ jobs:
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         with:
           unityVersion: 6000.7.0f1
+          # GameCI v4 asks for image version 3 by default; Unity 6.7 images only exist as version 4.
+          customImage: unityci/editor:ubuntu-6000.7.0f1-android-4
           targetPlatform: Android
           buildName: FoldShapes
           androidExportType: androidPackage
