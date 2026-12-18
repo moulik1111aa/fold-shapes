@@ -81,6 +81,7 @@ namespace FoldShapes.EditorTools
         public static void ResetProgress()
         {
             for (int i = 0; i < 200; i++) PlayerPrefs.DeleteKey("FoldShapes.solved." + i);
+            PlayerPrefs.DeleteKey("FoldShapes.tip");
             PlayerPrefs.Save();
             Debug.Log("Fold Shapes: progress cleared.");
         }

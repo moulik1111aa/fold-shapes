@@ -5,7 +5,7 @@ using UnityEngine.InputSystem;
 
 namespace FoldShapes
 {
-    public enum Act { None, Up, Down, Left, Right, Fold, TurnLeft, TurnRight, Undo, Restart, Menu, Confirm }
+    public enum Act { None, Up, Down, Left, Right, Fold, TurnLeft, TurnRight, Undo, Restart, Menu, Confirm, Pad }
 
     /// <summary>Keyboard and touch through whichever input system the project has turned on.</summary>
     public static class FoldInput
@@ -27,6 +27,7 @@ namespace FoldShapes
                 if (kb.rKey.wasPressedThisFrame) return Act.Restart;
                 if (kb.escapeKey.wasPressedThisFrame || kb.mKey.wasPressedThisFrame) return Act.Menu;
                 if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) return Act.Confirm;
+                if (kb.pKey.wasPressedThisFrame) return Act.Pad;
                 return Act.None;
             }
 #endif
@@ -42,6 +43,7 @@ namespace FoldShapes
             if (Input.GetKeyDown(KeyCode.R)) return Act.Restart;
             if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.M)) return Act.Menu;
             if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) return Act.Confirm;
+            if (Input.GetKeyDown(KeyCode.P)) return Act.Pad;
 #endif
             return Act.None;
         }
@@ -131,6 +133,48 @@ namespace FoldShapes
                 }
             }
             if (Input.touchCount == 0 && Input.GetMouseButtonUp(0))
+            {
+                var p = Input.mousePosition;
+                pos = new Vector2(p.x, Screen.height - p.y);
+                return true;
+            }
+#endif
+            return false;
+        }
+
+        /// <summary>True while a finger or the mouse button is down. pos uses GUI coordinates (top-left origin).</summary>
+        public static bool PointerHeld(out Vector2 pos)
+        {
+            pos = Vector2.zero;
+#if FOLD_INPUTSYS
+            var ts = Touchscreen.current;
+            if (ts != null)
+            {
+                var t = ts.primaryTouch;
+                if (t.press.isPressed)
+                {
+                    var p = t.position.ReadValue();
+                    pos = new Vector2(p.x, Screen.height - p.y);
+                    return true;
+                }
+            }
+            var mouse = Mouse.current;
+            if (mouse != null && mouse.leftButton.isPressed)
+            {
+                var p = mouse.position.ReadValue();
+                pos = new Vector2(p.x, Screen.height - p.y);
+                return true;
+            }
+            if (ts != null || mouse != null) return false;
+#endif
+#if ENABLE_LEGACY_INPUT_MANAGER
+            if (Input.touchCount > 0)
+            {
+                var t = Input.GetTouch(0);
+                pos = new Vector2(t.position.x, Screen.height - t.position.y);
+                return true;
+            }
+            if (Input.GetMouseButton(0))
             {
                 var p = Input.mousePosition;
                 pos = new Vector2(p.x, Screen.height - p.y);

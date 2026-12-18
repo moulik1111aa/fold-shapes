@@ -38,6 +38,8 @@ namespace FoldShapes
 
         // camera
         float yawBase, camYaw, camPitch = Pitch3, camSize = 6f;
+        // the 3D camera's angle off the side it faces; chosen per level so blocks hide the pieces less
+        float yawOff = YawOff;
         float fromYaw, toYaw, fromPitch, toPitch, fromSize, toSize, fromDepth, toDepth;
         Vector3 camPivot;
         // per side: the centre and half size of what the resting 3D camera actually shows (camera right/up units)
@@ -100,6 +102,7 @@ namespace FoldShapes
                 Screen.sleepTimeout = SleepTimeout.NeverSleep;
             }
             levels = FoldLevel.LoadAll();
+            padOn = PlayerPrefs.GetInt("FoldShapes.pad", 1) == 1;
             cam = Camera.main;
             if (cam == null)
             {
@@ -277,18 +280,35 @@ namespace FoldShapes
             screen = View.Play;
             view.squashSide = st.side;
             view.Build(L, st);
-            yawBase = -90f * st.side;
-            camYaw = yawBase + YawOff;
-            camPitch = Pitch3;
             ComputeFit();
+            yawBase = -90f * st.side;
+            camYaw = yawBase + yawOff;
+            camPitch = Pitch3;
             fitShift = fitCentre[st.side];
             camSize = Size3();
             camPivot = view.Pivot;
             Toast("");
+            if (FoldInput.TouchDevice && PlayerPrefs.GetInt("FoldShapes.tip", 0) == 0)
+            {
+                Toast("SWIPE TO MOVE   DOUBLE TAP TO FOLD");
+                toastAt = Time.time + 0.8f;
+                PlayerPrefs.SetInt("FoldShapes.tip", 1);
+                PlayerPrefs.Save();
+            }
             sfx.Play("pop", 0.6f);
         }
 
-        bool Solved(int i) { return PlayerPrefs.GetInt("FoldShapes.solved." + i, 0) == 1; }
+        // solved flags are read from PlayerPrefs once, not every frame the menu is drawn
+        bool[] solvedCache;
+        bool Solved(int i)
+        {
+            if (solvedCache == null || solvedCache.Length != levels.Count)
+            {
+                solvedCache = new bool[levels.Count];
+                for (int k = 0; k < levels.Count; k++) solvedCache[k] = PlayerPrefs.GetInt("FoldShapes.solved." + k, 0) == 1;
+            }
+            return i >= 0 && i < solvedCache.Length && solvedCache[i];
+        }
 
         int FirstUnsolved()
         {
@@ -309,7 +329,10 @@ namespace FoldShapes
             var sa = Screen.safeArea;
             if (sa.width < 64f || sa.height < 64f) sa = new Rect(0f, 0f, Screen.width, Screen.height);
             safe = new Rect(sa.x, Screen.height - sa.yMax, sa.width, sa.height);
-            ui = Mathf.Max(0.55f, Mathf.Min(safe.width / 1280f, safe.height / 720f));
+            // landscape lays out on a 1280 x 720 page, portrait on 720 x 1280, so buttons stay finger sized both ways
+            ui = safe.height > safe.width
+                ? Mathf.Max(0.55f, Mathf.Min(safe.width / 720f, safe.height / 1280f))
+                : Mathf.Max(0.55f, Mathf.Min(safe.width / 1280f, safe.height / 720f));
         }
 
         /// <summary>Camera size that fits a picture of the given half size (world units) into the free frame.</summary>
@@ -325,12 +348,21 @@ namespace FoldShapes
         /// so the camera fits what is really there and not the level's empty corners.</summary>
         void ComputeFit()
         {
+            // look from whichever diagonal hides the pieces and targets less (both ways show the same puzzle)
+            float hideA = 0f, hideB = 0f;
+            foreach (int s in L.sides)
+            {
+                float w = s == L.startSide ? 3f : 1f;
+                hideA += w * Hidden(s, YawOff);
+                hideB += w * Hidden(s, -YawOff);
+            }
+            yawOff = hideB < hideA - 0.5f ? -YawOff : YawOff;
             var pv = new Vector3((L.W - 1) * 0.5f, (L.H - 1) * 0.5f, (L.D - 1) * 0.5f);
             for (int v = 0; v < 8; v++)
             {
                 int s = v & 3;
                 bool flatView = v >= 4;
-                var rot = flatView ? Quaternion.Euler(0f, -90f * s, 0f) : Quaternion.Euler(Pitch3, -90f * s + YawOff, 0f);
+                var rot = flatView ? Quaternion.Euler(0f, -90f * s, 0f) : Quaternion.Euler(Pitch3, -90f * s + yawOff, 0f);
                 Vector3 right = rot * Vector3.right, up = rot * Vector3.up;
                 float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
                 for (int x = 0; x < L.W; x++)
@@ -352,6 +384,36 @@ namespace FoldShapes
                 fitCentre[v] = new Vector2((x0 + x1) * 0.5f, (y0 + y1) * 0.5f);
                 fitHalf[v] = new Vector2((x1 - x0) * 0.5f + 0.45f, (y1 - y0) * 0.5f + 0.55f);
             }
+        }
+
+        /// <summary>How much of the pieces and targets the resting 3D camera from side s would see blocked by blocks or cubes
+        /// (pieces count double). Rays go from points on each one towards the camera through the grid.</summary>
+        float Hidden(int s, float off)
+        {
+            var rot = Quaternion.Euler(Pitch3, -90f * s + off, 0f);
+            Vector3 f = rot * Vector3.forward, r = rot * Vector3.right, up = rot * Vector3.up;
+            float total = 0f;
+            for (int n = 0; n < L.bodies.Count + L.goals.Count; n++)
+            {
+                bool body = n < L.bodies.Count;
+                var p = body ? L.bodies[n] : L.goals[n - L.bodies.Count];
+                int hid = 0;
+                for (int a = -1; a <= 1; a++)
+                    for (int b = -1; b <= 1; b++)
+                    {
+                        Vector3 q = (Vector3)p + r * (0.3f * a) + up * (0.3f * b);
+                        for (int k = 1; k < 300; k++)
+                        {
+                            var c = q - f * (k * 0.1f);
+                            var cell = new Vector3Int(Mathf.FloorToInt(c.x + 0.5f), Mathf.FloorToInt(c.y + 0.5f), Mathf.FloorToInt(c.z + 0.5f));
+                            if (cell == p) continue;
+                            if (!L.InBounds(cell) && (cell.y > L.H + 2 || k * 0.1f > 3f * (L.W + L.H + L.D))) break;
+                            if (L.At(cell) != Cell.Empty || L.boxes.Contains(cell)) { hid++; break; }
+                        }
+                    }
+                total += (body ? 2f : 1f) * hid / 9f;
+            }
+            return total;
         }
 
         /// <summary>Fits what the resting 3D camera shows into the free frame.</summary>
@@ -406,7 +468,9 @@ namespace FoldShapes
                 pos -= safe.position;
                 bool hit = false;
                 foreach (var b in buttons) if (b.r.Contains(pos)) hit = true;
-                swipeLive = !hit && screen != View.Menu; if (swipeLive) swipeStart = pos;
+                swipeLive = !hit && screen != View.Menu;
+                swipeMoved = false;
+                if (swipeLive) swipeStart = pos;
                 foreach (var b in buttons)
                 {
                     if (!b.r.Contains(pos)) continue;
@@ -415,21 +479,44 @@ namespace FoldShapes
                     if (!b.on) { sfx.Play("blocked", 0.4f); break; }
                     sfx.Play("click", 0.6f);
                     if (b.level >= 0) { StartLevel(b.level); act = Act.None; }
+                    else if (b.act == Act.None && b.id.StartsWith("side", System.StringComparison.Ordinal)) act = TurnTo(b.id[4] - '0');
                     else act = b.act;
                     break;
                 }
             }
 
-            if (swipeLive && FoldInput.PointerUp(out var upPos))
+            if (swipeLive)
             {
-                upPos -= safe.position;
-                swipeLive = false;
-                var d = upPos - swipeStart;
-                // a swipe anywhere off the buttons moves, like the pad; a tap on a solved level goes on
-                if (act == Act.None && d.magnitude > 48f * ui)
-                    act = Mathf.Abs(d.x) > Mathf.Abs(d.y) ? (d.x > 0f ? Act.Right : Act.Left) : (d.y > 0f ? Act.Down : Act.Up);
-                else if (act == Act.None && won && Time.time - wonAt > 0.6f) act = Act.Confirm;
+                // a drag moves as soon as it is long enough, and keeps moving if the finger goes on
+                float need = 44f * ui;
+                if (act == Act.None && FoldInput.PointerHeld(out var held))
+                {
+                    var d = held - safe.position - swipeStart;
+                    if (d.magnitude > need && !won)
+                    {
+                        act = Mathf.Abs(d.x) > Mathf.Abs(d.y) ? (d.x > 0f ? Act.Right : Act.Left) : (d.y > 0f ? Act.Down : Act.Up);
+                        swipeStart = held - safe.position;
+                        swipeMoved = true;
+                    }
+                }
+                if (FoldInput.PointerUp(out var upPos))
+                {
+                    upPos -= safe.position;
+                    swipeLive = false;
+                    var d = upPos - swipeStart;
+                    if (act == Act.None && !swipeMoved && d.magnitude > need)
+                        act = Mathf.Abs(d.x) > Mathf.Abs(d.y) ? (d.x > 0f ? Act.Right : Act.Left) : (d.y > 0f ? Act.Down : Act.Up);
+                    else if (act == Act.None && !swipeMoved && d.magnitude < 24f * ui)
+                    {
+                        // a tap: after a win it goes on, two quick taps in one place fold or unfold
+                        if (won) { if (Time.time - wonAt > 0.6f) act = Act.Confirm; }
+                        else if (Time.time - tapAt < 0.34f && (upPos - tapPos).magnitude < 70f * ui) { act = Act.Fold; tapAt = -10f; }
+                        else { tapAt = Time.time; tapPos = upPos; }
+                    }
+                }
             }
+
+            if (act == Act.Pad) { TogglePad(); act = Act.None; }
 
             if (screen == View.Menu)
             {
@@ -460,7 +547,7 @@ namespace FoldShapes
             if (phase == Phase.Idle)
             {
                 // settle the camera on its resting values
-                float yawT = yawBase + (st.flat ? 0f : YawOff);
+                float yawT = yawBase + (st.flat ? 0f : yawOff);
                 float k = 1f - Mathf.Exp(-Time.deltaTime * 10f);
                 camYaw = Mathf.Lerp(camYaw, yawT, k);
                 camPitch = Mathf.Lerp(camPitch, st.flat ? 0f : Pitch3, k);
@@ -566,9 +653,34 @@ namespace FoldShapes
         readonly List<Bit> bits = new List<Bit>();
         float shakeAt = -10f;
         Vector2 swipeStart;
-        bool swipeLive;
+        bool swipeLive, swipeMoved;
+        // a quick second tap off the buttons folds or unfolds
+        float tapAt = -10f;
+        Vector2 tapPos;
+        // the on-screen pad (arrows and turn buttons) can be hidden; swipes, double taps and the compass do their jobs
+        bool padOn = true;
+        static readonly string[] SideIds = { "side0", "side1", "side2", "side3" };
 
         void Bump(float vol) { sfx.Play("blocked", vol); shakeAt = Time.time; }
+
+        void TogglePad()
+        {
+            padOn = !padOn;
+            PlayerPrefs.SetInt("FoldShapes.pad", padOn ? 1 : 0);
+            PlayerPrefs.Save();
+            if (screen == View.Play && !won)
+                Toast(padOn ? "ARROWS ON" : "ARROWS OFF: SWIPE TO MOVE");
+        }
+
+        /// <summary>A tap on a compass square turns the view to that side, the short way round.</summary>
+        Act TurnTo(int side)
+        {
+            if (st == null || won) return Act.None;
+            int d = (side - st.side + 4) % 4;
+            if (d == 0) return Act.None;
+            if (d == 2) queued = Act.TurnRight;
+            return d == 3 ? Act.TurnLeft : Act.TurnRight;
+        }
 
         void AddRing(Vector3 world, Color col) { rings.Add(new Ring { world = world, t0 = Time.time, col = col }); }
 
@@ -679,7 +791,7 @@ namespace FoldShapes
             int s = (st.side + (dir > 0 ? 1 : 3)) % 4;
             fromYaw = camYaw;
             yawBase += dir > 0 ? -90f : 90f;
-            toYaw = yawBase + YawOff;
+            toYaw = yawBase + yawOff;
             st = st.Clone();
             st.side = s;
             view.squashSide = s;
@@ -745,7 +857,7 @@ namespace FoldShapes
             phaseStart = Time.time;
             phaseDur = 0.5f;
             lookSwitched = false;
-            fromYaw = camYaw; toYaw = yawBase + YawOff;
+            fromYaw = camYaw; toYaw = yawBase + yawOff;
             fromPitch = camPitch; toPitch = Pitch3;
             fromSize = camSize; toSize = Size3();
             fromDepth = view.depthScale; toDepth = 1f;
@@ -766,7 +878,8 @@ namespace FoldShapes
                 camPitch = Mathf.Lerp(fromPitch, toPitch, e);
                 // depth snaps: a fold speeds up and slams flat (the thump bounces it), an unfold springs out a little past full and settles
                 float de;
-                if (phase == Phase.Folding) de = x * x * x;
+                // a fold first breathes out a few percent (anticipation), then speeds up and slams flat
+                if (phase == Phase.Folding) de = x * x * x - 0.12f * Mathf.Sin(Mathf.PI * Mathf.Min(1f, x * 1.6f)) * (1f - x);
                 else { float q = x - 1f; de = 1f + 2f * q * q * q + 1f * q * q; }
                 view.depthScale = Mathf.LerpUnclamped(fromDepth, toDepth, de);
             }
@@ -864,6 +977,7 @@ namespace FoldShapes
             won = true;
             wonAt = Time.time;
             PlayerPrefs.SetInt("FoldShapes.solved." + index, 1);
+            if (solvedCache != null && index < solvedCache.Length) solvedCache[index] = true;
             PlayerPrefs.Save();
             sfx.Play("win", 1f);
             Confetti(view.GoalPos(0));
@@ -890,45 +1004,56 @@ namespace FoldShapes
             if (screen == View.Menu)
             {
                 float x0 = 60 * u, y = 244 * u, tile = 64 * u, gap = 12 * u;
+                bool tall = H > W;
                 string chap = null;
                 float x = x0;
+                if (tall) y = 380 * u;
                 for (int i = 0; i < levels.Count; i++)
                 {
                     if (levels[i].chapter != chap)
                     {
-                        if (chap != null) y += tile + 20 * u;
+                        // portrait: the chapter name sits on its own line above its numbers, which wrap
+                        if (chap != null) y += tile + 20 * u + (tall ? 52 * u : 0f);
                         chap = levels[i].chapter;
-                        x = x0 + 230 * u;
+                        x = tall ? x0 : x0 + 230 * u;
+                    }
+                    else if (tall && x + tile > W - 40 * u)
+                    {
+                        x = x0;
+                        y += tile + gap;
                     }
                     Add("lvl", new Rect(x, y, tile, tile), Act.None, true, i);
                     x += tile + gap;
                 }
-                Add("play", new Rect(W - 330 * u, 90 * u, 260 * u, 96 * u), Act.Confirm);
+                if (tall) Add("play", new Rect(x0, 250 * u, 300 * u, 84 * u), Act.Confirm);
+                else Add("play", new Rect(W - 330 * u, 90 * u, 260 * u, 96 * u), Act.Confirm);
                 return;
             }
 
-            // top right: menu, reset, undo
-            float bw = 120 * u, bh = 56 * u, m = 24 * u;
+            // top right: menu, reset, undo, and the switch for the on-screen pad
+            float bw = 112 * u, bh = 52 * u, m = 24 * u, bgap = 12 * u;
             Add("menu", new Rect(W - m - bw, m, bw, bh), Act.Menu);
-            Add("reset", new Rect(W - m - 2 * bw - 14 * u, m, bw, bh), Act.Restart);
-            Add("undo", new Rect(W - m - 3 * bw - 28 * u, m, bw, bh), Act.Undo, undo.Count > 0);
+            Add("reset", new Rect(W - m - 2 * bw - bgap, m, bw, bh), Act.Restart);
+            Add("undo", new Rect(W - m - 3 * bw - 2 * bgap, m, bw, bh), Act.Undo, undo.Count > 0);
+            Add("pad", new Rect(W - m - 3 * bw - 3 * bgap - 96 * u, m, 96 * u, bh), Act.Pad);
 
-            // the d-pad, fold and turn sizes; the free frame for the puzzle is what they leave
-            float k = 84 * u, cx = 40 * u + k * 1.5f, cy = H - 40 * u - k * 1.5f;
-            float fr = 170 * u, tw = 104 * u, th = 64 * u;
-            var fold = new Rect(W - 40 * u - fr, H - 40 * u - fr, fr, fr);
+            // small, quiet pad: arrows bottom left, fold and turn bottom right; the puzzle gets what they leave
+            float k = 62 * u, cx = 28 * u + k * 1.5f, cy = H - 28 * u - k * 1.5f;
+            float fr = 128 * u, tw = 92 * u, th = 50 * u;
+            var fold = new Rect(W - 28 * u - fr, H - 28 * u - fr, fr, fr);
             if (H > W)
             {
                 // portrait: texts on top, buttons along the bottom, the puzzle in the band between
                 float top = 300 * u;
                 if (L != null && L.lockInfo != null) top = Mathf.Max(top, (L.window[st != null ? st.side : 0] != Cell.Empty ? 300 : 240) * u + (L.lockInfo.h * 34 + 116) * u + 16 * u);
                 frameL = 20 * u; frameR = W - 20 * u;
-                frameT = top; frameB = Mathf.Min(cy - k * 1.5f, fold.y) - 20 * u;
+                frameT = top; frameB = (padOn ? Mathf.Min(cy - k * 1.5f, fold.y) : fold.y) - 18 * u;
             }
             else
             {
-                // landscape: texts and the d-pad on the left, panel and fold on the right, the puzzle in the middle
-                frameL = cx + k * 1.5f + 12 * u; frameR = fold.x - 24 * u - tw - 12 * u;
+                // landscape: name and hint on the left, view panel top right, the puzzle in the middle
+                frameL = Mathf.Max(padOn ? cx + k * 1.5f + 16 * u : 0f, 280 * u);
+                frameR = Mathf.Min(W - 300 * u, fold.x - 16 * u - tw - 12 * u);
                 frameT = 92 * u; frameB = H - (FoldInput.TouchDevice ? 26 : 44) * u;
             }
 
@@ -941,17 +1066,37 @@ namespace FoldShapes
                 return;
             }
 
-            // d-pad bottom left
+            // the compass squares turn the view to their side
             bool flat = st != null && st.flat;
+            if (st != null)
+            {
+                var cr = CompassRect();
+                float c = cr.width / 3f;
+                for (int s = 0; s < 4; s++)
+                {
+                    if (s == st.side) continue;
+                    float gx = s == 1 ? 2 : s == 3 ? 0 : 1, gy = s == 0 ? 2 : s == 2 ? 0 : 1;
+                    Add(SideIds[s], new Rect(cr.x + gx * c, cr.y + gy * c, c, c), Act.None, !flat);
+                }
+            }
+
+            // fold and the two turn buttons always stay; the pad switch hides only the arrows, which swipes replace
+            Add("fold", fold, Act.Fold);
+            Add("turnl", new Rect(fold.x - 14 * u - tw, fold.y + fr - th * 2 - 10 * u, tw, th), Act.TurnLeft, !flat);
+            Add("turnr", new Rect(fold.x - 14 * u - tw, fold.y + fr - th, tw, th), Act.TurnRight, !flat);
+            if (!padOn) return;
             Add("up", new Rect(cx - k * 0.5f, cy - k * 1.5f, k, k), Act.Up, !flat);
             Add("down", new Rect(cx - k * 0.5f, cy + k * 0.5f, k, k), Act.Down, !flat);
             Add("left", new Rect(cx - k * 1.5f, cy - k * 0.5f, k, k), Act.Left);
             Add("right", new Rect(cx + k * 0.5f, cy - k * 0.5f, k, k), Act.Right);
+        }
 
-            // fold and turn, bottom right
-            Add("fold", fold, Act.Fold);
-            Add("turnl", new Rect(fold.x - 24 * u - tw, fold.y + fr - th * 2 - 14 * u, tw, th), Act.TurnLeft, !flat);
-            Add("turnr", new Rect(fold.x - 24 * u - tw, fold.y + fr - th, tw, th), Act.TurnRight, !flat);
+        /// <summary>Where the compass sits, in the view panel at the top right.</summary>
+        Rect CompassRect()
+        {
+            float u = ui;
+            float px = safe.width - 28 * u - 264 * u, py = 100 * u;
+            return new Rect(px + 130 * u, py - 6 * u, 130 * u, 130 * u);
         }
 
         Btn Find(string id)
@@ -1143,7 +1288,9 @@ namespace FoldShapes
                 if (lv.chapter != chap)
                 {
                     chap = lv.chapter;
-                    var chip = new Rect(60 * u, b.r.y + 14 * u, 200 * u, b.r.height - 28 * u);
+                    var chip = safe.height > safe.width
+                        ? new Rect(60 * u, b.r.y - 50 * u, 200 * u, 38 * u)
+                        : new Rect(60 * u, b.r.y + 14 * u, 200 * u, b.r.height - 28 * u);
                     Card(chip, col, 5f);
                     Text(chip, chap, 22, col == FoldArt.Cobalt ? FoldArt.White : FoldArt.Ink, TextAnchor.MiddleCenter, false);
                 }
@@ -1194,6 +1341,16 @@ namespace FoldShapes
             DrawTextButton("undo", "UNDO", FoldArt.White);
             DrawTextButton("reset", "RESET", FoldArt.White);
             DrawTextButton("menu", "MENU", FoldArt.White);
+            var pb = Find("pad");
+            if (pb != null)
+            {
+                var r = QuietCard(pb);
+                // a little switch: the knob sits right and inked when the pad is on
+                var track = new Rect(r.x + 12 * u, r.center.y - 10 * u, 34 * u, 20 * u);
+                Fill(track, FoldArt.Tint(FoldArt.Ink, padOn ? 0f : 0.7f));
+                Fill(new Rect(padOn ? track.xMax - 18 * u : track.x + 2 * u, track.y + 2 * u, 16 * u, 16 * u), padOn ? FoldArt.Sunflower : FoldArt.White);
+                Text(new Rect(track.xMax + 4 * u, r.y, r.xMax - track.xMax - 8 * u, r.height), "PAD", 18, FoldArt.Ink, TextAnchor.MiddleCenter, false);
+            }
 
             // view panel: mode, compass, window
             float px = W - 28 * u - 264 * u, py = 100 * u;
@@ -1201,7 +1358,7 @@ namespace FoldShapes
             Card(modeR, st.flat ? FoldArt.Ink : FoldArt.White, 4f, 3f);
             Text(modeR, st.flat ? "FLAT" : "3D", 26, st.flat ? FoldArt.White : FoldArt.Ink, TextAnchor.MiddleCenter, false);
             Text(new Rect(px, py + 54 * u, 130 * u, 30 * u), movesText, 18, FoldArt.Tint(FoldArt.Ink, 0.3f), TextAnchor.UpperLeft, false);
-            DrawCompass(new Rect(px + 130 * u, py - 6 * u, 130 * u, 130 * u));
+            DrawCompass(CompassRect());
             if (L.window[st.side] != Cell.Empty)
             {
                 bool blue = L.window[st.side] == Cell.Blue;
@@ -1218,7 +1375,7 @@ namespace FoldShapes
             {
                 float a = Mathf.Clamp01((2.2f - age) / 0.3f);
                 float slide = Mathf.Clamp01(age / 0.18f);
-                float tw = Mathf.Min(W * 0.6f, 760 * u);
+                float tw = portrait ? W - 40 * u : Mathf.Min(W * 0.6f, 760 * u);
                 float ty = portrait ? frameB - 74 * u : H - 150 * u;
                 var tr = new Rect((W - tw) * 0.5f, ty - (1f - slide) * 20f * u, tw, 64 * u);
                 guiAlpha = a;
@@ -1250,7 +1407,7 @@ namespace FoldShapes
                     float rim = r.width * 0.07f;
                     Tex(new Rect(r.x + rim, r.y + rim, r.width - 2 * rim, r.height - 2 * rim), ringTex, FoldArt.Paper);
                 }
-                Title(r, st.flat ? "UNFOLD" : "FOLD", st.flat ? 38 : 46, ink, TextAnchor.MiddleCenter);
+                Title(r, st.flat ? "UNFOLD" : "FOLD", st.flat ? 28 : 36, ink, TextAnchor.MiddleCenter);
                 if (ready && !st.flat)
                 {
                     float pulse = 0.5f + 0.5f * Mathf.Sin(Time.time * 4f);
@@ -1258,12 +1415,12 @@ namespace FoldShapes
                     Tex(new Rect(r.x - k, r.y - k, r.width + 2 * k, r.height + 2 * k), ringTex, FoldArt.Ink);
                 }
             }
-            DrawTextButton("turnl", "TURN", FoldArt.White, -1);
-            DrawTextButton("turnr", "TURN", FoldArt.White, 1);
+            DrawTurn("turnl", -1);
+            DrawTurn("turnr", 1);
 
-            if (!FoldInput.TouchDevice)
+            if (!FoldInput.TouchDevice && !portrait)
             {
-                Text(new Rect(0, H - 34 * u, W, 30 * u), "ARROWS MOVE   F FOLD   Q E TURN   Z UNDO   R RESET   OR SWIPE", 16, FoldArt.Tint(FoldArt.Ink, 0.45f), TextAnchor.MiddleCenter, false);
+                Text(new Rect(0, H - 34 * u, W, 30 * u), "ARROWS MOVE   F FOLD   Q E TURN   Z UNDO   R RESET   P PAD   OR SWIPE", 16, FoldArt.Tint(FoldArt.Ink, 0.45f), TextAnchor.MiddleCenter, false);
             }
         }
 
@@ -1289,9 +1446,44 @@ namespace FoldShapes
         {
             var b = Find(id);
             if (b == null) return;
-            var r = ButtonCard(b, FoldArt.White);
-            float s = r.width * 0.42f;
-            Triangle(new Rect(r.center.x - s * 0.5f, r.center.y - s * 0.5f, s, s), angle, b.on ? FoldArt.Ink : FoldArt.Tint(FoldArt.Ink, 0.6f));
+            var r = QuietCard(b);
+            float s = r.width * 0.36f;
+            var c = FoldArt.Ink;
+            c.a = b.on ? 0.7f : 0.25f;
+            Triangle(new Rect(r.center.x - s * 0.5f, r.center.y - s * 0.5f, s, s), angle, c);
+        }
+
+        void DrawTurn(string id, int arrow)
+        {
+            var b = Find(id);
+            if (b == null) return;
+            var r = QuietCard(b);
+            var tc = FoldArt.Ink;
+            tc.a = b.on ? 0.75f : 0.25f;
+            float s = r.height * 0.34f;
+            var tri = arrow < 0 ? new Rect(r.x + 10 * ui, r.center.y - s * 0.5f, s, s) : new Rect(r.xMax - 10 * ui - s, r.center.y - s * 0.5f, s, s);
+            Triangle(tri, arrow < 0 ? 270f : 90f, tc);
+            var tr = arrow < 0 ? new Rect(tri.xMax, r.y, r.xMax - tri.xMax, r.height) : new Rect(r.x, r.y, tri.x - r.x, r.height);
+            Text(tr, "TURN", 17, tc, TextAnchor.MiddleCenter, false);
+        }
+
+        /// <summary>A see-through button with a thin soft outline and no hard shadow, so the puzzle stays the loudest thing on screen.</summary>
+        Rect QuietCard(Btn b)
+        {
+            var r = b.r;
+            bool down = Pressed(b);
+            if (down) r.position += new Vector2(2f * ui, 2f * ui);
+            var face = down ? FoldArt.Sunflower : FoldArt.White;
+            face.a = down ? 0.9f : 0.55f;
+            Fill(r, face);
+            var line = FoldArt.Ink;
+            line.a = b.on ? 0.35f : 0.18f;
+            float l = Mathf.Max(1.5f, 2.5f * ui);
+            Fill(new Rect(r.x, r.y, r.width, l), line);
+            Fill(new Rect(r.x, r.yMax - l, r.width, l), line);
+            Fill(new Rect(r.x, r.y + l, l, r.height - 2 * l), line);
+            Fill(new Rect(r.xMax - l, r.y + l, l, r.height - 2 * l), line);
+            return r;
         }
 
         /// <summary>Four squares round the level: the filled one is the side the camera looks from.</summary>
@@ -1310,6 +1502,7 @@ namespace FoldShapes
                 bool allowed = L.sides.Contains(s);
                 bool current = s == st.side;
                 Color fill = current ? FoldArt.Ink : allowed ? FoldArt.White : FoldArt.Paper;
+                if (!current && Pressed(Find(SideIds[s]))) { cr.position += new Vector2(2f * u, 2f * u); fill = FoldArt.Sunflower; }
                 Card(cr, fill, current ? 3f : 0f, allowed ? 3f : 2f);
                 if (L.window[s] != Cell.Empty)
                     Fill(new Rect(cr.x + 3 * u, cr.yMax - 9 * u, cr.width - 6 * u, 6 * u), L.window[s] == Cell.Blue ? FoldArt.Cobalt : FoldArt.Tomato);
@@ -1334,7 +1527,7 @@ namespace FoldShapes
             var panel = new Rect(at.x, at.y, at.width, gh + 116 * u);
             Card(panel, FoldArt.White, 5f);
             if (open) Fill(new Rect(panel.x + 4 * u, panel.y + 4 * u, panel.width - 8 * u, 36 * u), FoldArt.Mint);
-            Text(new Rect(panel.x, panel.y + 8 * u, panel.width, 30 * u), open ? "PICTURE MATCHES" : lockText, 18, open ? FoldArt.White : FoldArt.Ink, TextAnchor.MiddleCenter, false);
+            Text(new Rect(panel.x, panel.y + 8 * u, panel.width, 30 * u), open ? "PICTURE MATCHES" : lockText, 16, open ? FoldArt.White : FoldArt.Ink, TextAnchor.MiddleCenter, false);
             float gx = panel.x + (panel.width - gw) * 0.5f, gy = panel.y + 44 * u;
             for (int dy = 0; dy < lk.h; dy++)
                 for (int du = 0; du < lk.w; du++)

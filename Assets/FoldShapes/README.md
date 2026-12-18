@@ -21,15 +21,21 @@ It works with either input setting (Edit > Project Settings > Player > Other Set
 
 ### Controls
 
+On a phone, swiping is the main control. The buttons are small and pale so they stay out of the way.
+
 | | Keyboard | Touch |
 |---|---|---|
-| Move | Arrow keys or WASD | D-pad, bottom left, or swipe anywhere off the buttons |
-| Fold / unfold | F or Space | Big round button, bottom right |
-| Turn camera | Q and E | TURN buttons |
+| Move | Arrow keys or WASD | Swipe anywhere. Keep your finger down and keep dragging to take several steps |
+| Fold / unfold | F or Space | Double tap anywhere, or the round FOLD button, bottom right |
+| Turn camera | Q and E | TURN buttons beside FOLD, or tap a side square (L, B, R) in the compass at the top right |
+| Arrow buttons on or off | P | The PAD switch at the top. Off hides only the arrow pad; FOLD and TURN stay |
 | Undo / restart | Z (or Backspace), R | UNDO, RESET |
 | Menu | Esc or M | MENU |
+| Next level after a win | Enter or Space | Tap anywhere |
 
 Flat, you can only go left and right. You can't turn the camera while flat. The FOLD button goes pale when a fold would fail from this side; press it anyway to see why.
+
+The game works upright (portrait) as well as sideways. Upright, the puzzle takes the middle of the screen and the buttons sit along the bottom.
 
 ### If something looks wrong
 
